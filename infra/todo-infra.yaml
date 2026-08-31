@@ -1,0 +1,202 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Simple todo app infrastructure: ECR repository + ECS cluster running on a single
+  EC2 instance in your default VPC. App is reachable at http://<ec2-public-ip>:8080.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: A VPC (use your default VPC).
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: A PUBLIC subnet in the VPC above (a default-VPC subnet works).
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    Description: EC2 instance type for the ECS host.
+  SshKeyName:
+    Type: String
+    Default: ''
+    Description: (Optional) EC2 key pair name if you want SSH access. Leave blank for none.
+  LatestEcsAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id
+    Description: Auto-resolves the latest ECS-optimized Amazon Linux 2 AMI. Do not change.
+
+Conditions:
+  HasSshKey: !Not [!Equals [!Ref SshKeyName, '']]
+
+Resources:
+
+  # ---------- ECR ----------
+  EcrRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: todo-app
+      ImageTagMutability: MUTABLE
+      EmptyOnDelete: true
+
+  # ---------- Logging ----------
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/todo-app
+      RetentionInDays: 7
+
+  # ---------- Networking ----------
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTP access to the todo app on port 8080
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: 0.0.0.0/0
+          Description: App HTTP
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+          Description: SSH (optional)
+      Tags:
+        - Key: Name
+          Value: todo-sg
+
+  # ---------- IAM ----------
+  # Role the EC2 host uses to join the ECS cluster and pull images.
+  EcsInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  EcsInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref EcsInstanceRole
+
+  # Role ECS uses to pull the image from ECR and write logs when starting a task.
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  # ---------- ECS cluster + EC2 host ----------
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: todo-cluster
+
+  Ec2Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestEcsAmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref EcsInstanceProfile
+      KeyName: !If [HasSshKey, !Ref SshKeyName, !Ref 'AWS::NoValue']
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: true
+          DeviceIndex: 0
+          SubnetId: !Ref SubnetId
+          GroupSet:
+            - !Ref SecurityGroup
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          echo "ECS_CLUSTER=${Cluster}" >> /etc/ecs/ecs.config
+      Tags:
+        - Key: Name
+          Value: todo-ecs-host
+
+  # ---------- Static public IP ----------
+  # Elastic IP keeps the app reachable at the same address across instance
+  # stop/start. It replaces the auto-assigned public IP (still one IP total).
+  # Deleting the stack releases it, so there is no orphaned-IP charge.
+  ElasticIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: todo-eip
+
+  ElasticIpAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ElasticIp.AllocationId
+      InstanceId: !Ref Ec2Instance
+
+  # ---------- Task definition ----------
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: todo-task
+      NetworkMode: bridge
+      RequiresCompatibilities:
+        - EC2
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: todo
+          # First deploy points at :latest — the CD pipeline pushes the real image.
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${EcrRepository}:latest'
+          Cpu: 256
+          Memory: 400
+          Essential: true
+          PortMappings:
+            - ContainerPort: 8080
+              HostPort: 8080
+              Protocol: tcp
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: todo
+
+  # ---------- Service ----------
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: Ec2Instance
+    Properties:
+      ServiceName: todo-service
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref TaskDefinition
+      DesiredCount: 1
+      LaunchType: EC2
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 0
+        MaximumPercent: 100
+
+Outputs:
+  EcrRepositoryUri:
+    Description: Push your Docker image here
+    Value: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${EcrRepository}'
+  ClusterName:
+    Value: !Ref Cluster
+  ServiceName:
+    Value: !GetAtt Service.Name
+  StaticIp:
+    Description: Fixed public IP (does not change across instance stop/start)
+    Value: !Ref ElasticIp
+  AppUrl:
+    Description: Open this once the CD pipeline has pushed an image
+    Value: !Sub 'http://${ElasticIp}:8080'

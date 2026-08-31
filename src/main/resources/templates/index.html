@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Todo</title>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 560px; margin: 40px auto; padding: 0 16px; color: #222; }
+        h1 { font-weight: 600; }
+        form.add { display: flex; gap: 8px; margin-bottom: 24px; }
+        input[type=text] { flex: 1; padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 15px; }
+        button { padding: 10px 14px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; font-size: 14px; }
+        button.secondary { background: #6b7280; }
+        button.danger { background: #dc2626; }
+        ul { list-style: none; padding: 0; }
+        li { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid #eee; border-radius: 6px; margin-bottom: 8px; }
+        li .title { flex: 1; }
+        li.done .title { text-decoration: line-through; color: #999; }
+        .inline { display: inline; }
+        .empty { color: #888; }
+        .welcome {
+            font-size: 22px;
+            font-weight: 600;
+            color: #e11d48;
+            margin: 0 0 6px;
+            opacity: 0;
+            animation: welcomeIn 0.9s ease-out forwards;
+        }
+        .welcome .heart {
+            display: inline-block;
+            animation: heartbeat 1s ease-in-out infinite;
+        }
+        @keyframes welcomeIn {
+            0%   { opacity: 0; transform: translateY(-14px) scale(0.9); }
+            100% { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @keyframes heartbeat {
+            0%, 100% { transform: scale(1); }
+            25%      { transform: scale(1.3); }
+            40%      { transform: scale(1.05); }
+            60%      { transform: scale(1.25); }
+        }
+        .fh {
+            position: fixed;
+            font-size: 28px;
+            pointer-events: none;
+            user-select: none;
+            z-index: 1000;
+            animation: floatUp 0.8s ease-out forwards;
+        }
+        @keyframes floatUp {
+            0%   { opacity: 0; transform: translate(-50%, 0) scale(0.4) rotate(0deg); }
+            25%  { opacity: 1; transform: translate(-50%, -20px) scale(1.2) rotate(-8deg); }
+            100% { opacity: 0; transform: translate(-50%, -110px) scale(1) rotate(8deg); }
+        }
+    </style>
+</head>
+<body>
+    <p class="welcome">Hello Zenfi <span class="heart">❤️</span></p>
+    <h1>My Todo List</h1>
+
+    <form class="add" action="/add" method="post" id="addForm">
+        <input type="text" name="title" placeholder="What needs to be done?" autofocus>
+        <button type="submit" id="addBtn">Add</button>
+    </form>
+
+    <ul>
+        <li th:each="todo : ${todos}" th:classappend="${todo.completed} ? 'done' : ''">
+            <span class="title" th:text="${todo.title}">Task</span>
+            <form class="inline" th:action="@{'/toggle/' + ${todo.id}}" method="post">
+                <button class="secondary" type="submit" th:text="${todo.completed} ? 'Undo' : 'Done'">Done</button>
+            </form>
+            <form class="inline" th:action="@{'/delete/' + ${todo.id}}" method="post">
+                <button class="danger" type="submit">Delete</button>
+            </form>
+        </li>
+    </ul>
+
+    <p class="empty" th:if="${todos.isEmpty()}">Nothing yet — add your first task above.</p>
+
+    <script>
+        (function () {
+            var form = document.getElementById('addForm');
+            var btn = document.getElementById('addBtn');
+            var submitting = false;
+
+            function burstHearts() {
+                var rect = btn.getBoundingClientRect();
+                var originX = rect.left + rect.width / 2;
+                var originY = rect.top + rect.height / 2;
+                for (var i = 0; i < 6; i++) {
+                    var span = document.createElement('span');
+                    span.className = 'fh';
+                    span.textContent = '🫰';
+                    var drift = (Math.random() - 0.5) * 90; // spread left/right
+                    span.style.left = (originX + drift) + 'px';
+                    span.style.top = originY + 'px';
+                    span.style.animationDelay = (i * 40) + 'ms';
+                    span.style.fontSize = (22 + Math.random() * 14) + 'px';
+                    document.body.appendChild(span);
+                    span.addEventListener('animationend', function () { this.remove(); });
+                }
+            }
+
+            form.addEventListener('submit', function (e) {
+                var title = form.querySelector('input[name="title"]').value.trim();
+                if (!title || submitting) return; // empty -> let it submit normally
+                e.preventDefault();
+                submitting = true;
+                burstHearts();
+                setTimeout(function () { form.submit(); }, 650);
+            });
+        })();
+    </script>
+</body>
+</html>
